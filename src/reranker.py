@@ -3,8 +3,8 @@
 The bi-encoder (src/embeddings.py) embeds the question and each chunk separately, which is fast
 but loses detail. A cross-encoder reads the question and one chunk TOGETHER and outputs a
 relevance score, which is much more precise but too slow to run on the whole corpus.
-So retrieval works in two stages: the bi-encoder fetches RERANK_CANDIDATES chunks, the
-cross-encoder re-scores them, and only the best TOP_K are kept.
+So retrieval works in two stages: the dense and BM25 searches propose candidates
+(src/retrieval.py), the cross-encoder re-scores them, and only the best TOP_K are kept.
 """
 from functools import lru_cache
 

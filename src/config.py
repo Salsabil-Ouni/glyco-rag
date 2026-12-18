@@ -38,13 +38,18 @@ TOP_K = 4
 # the question is considered out of scope and the LLM is not called.
 DISTANCE_THRESHOLD = 0.50
 
-# ---------------------------------------------------------------- re-ranking
-# Two-stage retrieval: the embedding model fetches RERANK_CANDIDATES chunks, then a
-# multilingual cross-encoder re-scores them and only the best TOP_K are kept.
+# ---------------------------------------------------------------- hybrid retrieval + re-ranking
+# Stage 1 (hybrid): the dense search and a BM25 keyword search each propose
+# CANDIDATES_PER_RETRIEVER chunks (union of about 10 to 12 chunks).
+# Stage 2: a multilingual cross-encoder re-scores them and only the best TOP_K are kept.
+# Measured: the X1 answer chunk is at dense rank 28 but BM25 rank 1. With dense search alone
+# the re-ranker needed 30 candidates (1.55 s); with hybrid candidates it needs about 11 (0.6 s).
+USE_HYBRID = True
+CANDIDATES_PER_RETRIEVER = 6
+RRF_K = 60               # Reciprocal Rank Fusion constant, used when the re-ranker is off
 USE_RERANKER = True
-RERANK_CANDIDATES = 30   # 20 was not enough: one gold chunk sat at dense rank 28
-RERANK_MODEL = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"  # ~1.5 s per question on CPU
-# Alternative, slightly better ranking but ~16 s per question on CPU:
+RERANK_MODEL = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"  # ~55 ms per candidate on CPU
+# Alternative, slightly better ranking but about 10 times slower on CPU:
 # RERANK_MODEL = "BAAI/bge-reranker-v2-m3"
 RERANK_MAX_LENGTH = 512
 
@@ -53,6 +58,11 @@ RERANK_MAX_LENGTH = 512
 # into the prompt, so a sentence cut at a chunk boundary is still seen in full.
 # 0 disables it. Retrieval, the threshold and the diagnostic view still use the Top-k only.
 NEIGHBOR_WINDOW = 1
+
+# ---------------------------------------------------------------- citation page check (step 8)
+# After generation, each cited sentence is compared with the words of every context page.
+CITATION_MIN_SUPPORT = 0.5   # a page must contain at least half of the sentence's content words
+CITATION_MARGIN = 0.15       # a cited page within 0.15 of the best page's support is kept
 
 # ---------------------------------------------------------------- generation
 # llama-3.1-8b-instant was the first choice, but Groq has retired it (404 model_not_found

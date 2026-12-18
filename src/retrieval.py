@@ -1,6 +1,16 @@
-"""Step 6: retrieval of the Top-k most relevant chunks for a question (+ optional re-ranking)."""
-from src.config import NEIGHBOR_WINDOW, RERANK_CANDIDATES, TOP_K, USE_RERANKER
+"""Step 6: retrieval of the Top-k most relevant chunks for a question.
+
+Required step: dense search (cosine similarity in Chroma), see dense_search().
+Optional extensions, each switchable in src/config.py:
+- hybrid retrieval: BM25 keyword search runs next to the dense search (USE_HYBRID);
+- re-ranking: a cross-encoder re-scores the candidates of both searches (USE_RERANKER).
+"""
+import numpy as np
+
+from src.config import (CANDIDATES_PER_RETRIEVER, NEIGHBOR_WINDOW, RRF_K, TOP_K, USE_HYBRID,
+                        USE_RERANKER)
 from src.embeddings import embed_query
+from src.lexical import get_bm25_corpus
 from src.vectorstore import get_collection
 
 
@@ -29,17 +39,81 @@ def dense_search(question: str, n: int) -> list[dict]:
     return results
 
 
-def retrieve(question: str, k: int = TOP_K, use_reranker: bool = USE_RERANKER) -> list[dict]:
-    """Return the Top-k chunks for the question, with source, page and distance.
+def keyword_search(question: str, n: int) -> list[dict]:
+    """BM25 keyword search: the n chunks sharing the most (rare) words with the question.
 
-    Without re-ranking: the k closest chunks by cosine distance.
-    With re-ranking: RERANK_CANDIDATES closest chunks, re-scored by the cross-encoder,
-    best k kept (each chunk then also has a "rerank_score").
+    Each result has the same fields as dense_search(), including the cosine "distance"
+    (computed from the stored vectors) so that the refusal threshold works the same way,
+    plus "bm25_score".
+    """
+    ids, texts, metas, index = get_bm25_corpus()
+    scores = index.scores(question)
+    best = [i for i in np.argsort(scores)[::-1][:n] if scores[i] > 0]
+    if not best:
+        return []
+    stored = get_collection().get(ids=[ids[i] for i in best], include=["embeddings"])
+    vectors = dict(zip(stored["ids"], stored["embeddings"]))
+    q = embed_query(question)
+    results = []
+    for i in best:
+        m = metas[i]
+        results.append({
+            "text": texts[i], "source": m["source"], "page": m["page"], "chunk_index": m["chunk_index"],
+            "distance": float(1.0 - np.dot(q, np.asarray(vectors[ids[i]]))),
+            "bm25_score": float(scores[i]),
+        })
+    return results
+
+
+def _key(c: dict) -> tuple[str, int]:
+    return c["source"], c["chunk_index"]
+
+
+def hybrid_candidates(question: str, n: int) -> list[dict]:
+    """Union of the n best dense chunks and the n best BM25 chunks (no duplicates).
+    "found_by" tells which search found each chunk: dense, keyword or both."""
+    dense = dense_search(question, n)
+    keyword = keyword_search(question, n)
+    pool: dict[tuple[str, int], dict] = {}
+    for c in dense:
+        pool[_key(c)] = {**c, "found_by": "dense"}
+    for c in keyword:
+        if _key(c) in pool:
+            pool[_key(c)].update(found_by="both", bm25_score=c["bm25_score"])
+        else:
+            pool[_key(c)] = {**c, "found_by": "keyword"}
+    return list(pool.values())
+
+
+def rrf_fusion(question: str, k: int, n: int = 30) -> list[dict]:
+    """Hybrid retrieval WITHOUT the re-ranker: Reciprocal Rank Fusion of the dense and BM25 rankings
+    (score = sum of 1 / (RRF_K + rank) over both lists)."""
+    rankings = [dense_search(question, n), keyword_search(question, n)]
+    fused: dict[tuple[str, int], dict] = {}
+    for ranking in rankings:
+        for rank, c in enumerate(ranking, start=1):
+            entry = fused.setdefault(_key(c), {**c, "rrf_score": 0.0})
+            entry["rrf_score"] += 1.0 / (RRF_K + rank)
+    return sorted(fused.values(), key=lambda c: c["rrf_score"], reverse=True)[:k]
+
+
+def retrieve(question: str, k: int = TOP_K, use_reranker: bool = USE_RERANKER,
+             use_hybrid: bool = USE_HYBRID) -> list[dict]:
+    """Return the Top-k chunks for the question, each with source, page and cosine distance.
+
+    - plain (both options off): the k closest chunks by cosine distance;
+    - hybrid only: dense and BM25 rankings fused with RRF, best k kept;
+    - hybrid + re-ranker (default): the CANDIDATES_PER_RETRIEVER best chunks of each search are
+      re-scored by the cross-encoder and the best k kept (each then has a "rerank_score");
+    - re-ranker only: the 30 closest dense chunks are re-scored.
     """
     if not use_reranker:
-        return dense_search(question, k)
+        return rrf_fusion(question, k) if use_hybrid else dense_search(question, k)
     from src.reranker import rerank  # imported lazily: the cross-encoder is only loaded if used
-    candidates = dense_search(question, max(k, RERANK_CANDIDATES))
+    if use_hybrid:
+        candidates = hybrid_candidates(question, max(k, CANDIDATES_PER_RETRIEVER))
+    else:
+        candidates = dense_search(question, max(k, 30))
     return rerank(question, candidates, top_k=k)
 
 

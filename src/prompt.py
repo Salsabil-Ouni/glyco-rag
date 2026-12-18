@@ -9,7 +9,11 @@ Rules:
 2. If the CONTEXT contains nothing that answers the question, reply with exactly this sentence and nothing else:
 "{REFUSAL_MESSAGE}"
    If the CONTEXT answers only part of the question, answer that part and say clearly which part is not covered by the documents.
-3. Cite every fact with its source in the form [document, p. X], copying exactly the "SOURCE:" label written above the passage the fact comes from.
+3. Cite every fact with its source, copying exactly the "SOURCE:" label written above the passage the fact comes from,
+   for example [glycopost_2021, p. 2]. Write only the bracketed part: the real document name and page,
+   never the word "document" and never the word "SOURCE".
+   Put the citation at the end of EACH sentence or list item it supports, never grouped once at the end of the answer.
+   Facts from different passages get different citations, even when the passages follow each other.
 4. Answer in the same language as the question (French or English). Be concise and factual."""
 
 USER_PROMPT_TEMPLATE = """CONTEXT:
@@ -17,7 +21,7 @@ USER_PROMPT_TEMPLATE = """CONTEXT:
 
 QUESTION: {question}
 
-ANSWER (only from the CONTEXT, with [document, p. X] citations):"""
+ANSWER (only from the CONTEXT, each sentence followed by its SOURCE label):"""
 
 
 def doc_name(source: str) -> str:
@@ -26,7 +30,7 @@ def doc_name(source: str) -> str:
 
 
 def format_context(chunks: list[dict]) -> str:
-    """Put the context passages in a numbered block, each with its [document, p. X] header."""
+    """Join the context passages, each under its [document, p. X] header."""
     # No passage numbers in the headers: with "Passage 10" the model once cited "p. 10".
     return "\n\n".join(f"### SOURCE: [{doc_name(c['source'])}, p. {c['page']}]\n{c['text']}" for c in chunks)
 
